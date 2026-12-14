@@ -1,17 +1,16 @@
 """Diagnostics support for the HEMS Echonet Lite integration."""
 
 import asyncio
+import logging
 from collections import defaultdict
 from collections.abc import Mapping
-import logging
 from typing import Any
-
-from pyhems import DeviceManager, HemsClient, NodeState, decode_collection_page
 
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.const import CONF_UNIQUE_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import AnyDeviceEntry
+from pyhems import DeviceManager, HemsClient, NodeState, decode_collection_page
 
 from .const import (
     COLLECTION_SENSOR_PROJECTIONS,
@@ -286,4 +285,6 @@ async def async_get_device_diagnostics(
     node_dict = _node_to_dict(node, coordinator.device_manager, live)
     _add_poller_stats(node_dict, device_key=node.device_key, entry=entry)
 
+    if device_key in coordinator.airy_history:
+        node_dict["kaiteki_airy_changes"] = list(coordinator.airy_history[device_key])
     return async_redact_data(node_dict, TO_REDACT)

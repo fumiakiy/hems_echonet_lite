@@ -1,10 +1,8 @@
 """Climate platform for the HEMS Echonet Lite integration."""
 
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
 from typing import Any, override
-
-from pyhems import DeviceClass, NodeState
 
 from homeassistant.components.climate import (
     ATTR_TEMPERATURE,
@@ -21,8 +19,12 @@ from homeassistant.components.climate import (
 from homeassistant.const import Platform, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from pyhems import DeviceClass, NodeState
 
+from . import kaiteki_airy as airy
+from .airy_entity import AiryZoneEntity
 from .const import (
     DEDICATED_PLATFORM_REQUIRED_EPCS,
     DOMAIN,
@@ -36,7 +38,7 @@ from .const import (
     EPC_TARGET_TEMPERATURE,
 )
 from .coordinator import EchonetLiteCoordinator
-from .entity import EchonetLiteEntity, setup_dedicated_platform
+from .entity import EchonetLiteEntity, setup_echonet_lite_device_platform
 from .prop import BinaryProp, EnumProp, NumericProp
 from .runtime import EchonetLiteConfigEntry
 
@@ -179,13 +181,24 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up ECHONET Lite climate entities from a config entry."""
-    setup_dedicated_platform(
+    setup_echonet_lite_device_platform(
         entry,
         async_add_entities,
-        Platform.CLIMATE.value,
-        _DESCRIPTIONS,
-        EchonetLiteClimate,
+        platform_domain=Platform.CLIMATE.value,
+        entity_factory=_climates,
     )
+
+
+def _climates(coordinator: EchonetLiteCoordinator, node: NodeState) -> list[Entity]:
+    if (description := _DESCRIPTIONS.get(node.eoj.class_code)) is None:
+        return []
+    entities: list[Entity] = [EchonetLiteClimate(coordinator, node, description)]
+    if airy.TEMPERATURES in node.get_epcs and (zones := airy.zone_labels(node)):
+        entities.extend(
+            KaitekiAiryZone(coordinator, node, index, label)
+            for index, label in enumerate(zones)
+        )
+    return entities
 
 
 class EchonetLiteClimate(EchonetLiteEntity, ClimateEntity):
@@ -396,3 +409,79 @@ class EchonetLiteClimate(EchonetLiteEntity, ClimateEntity):
         if target <= current:
             return HVACAction.COOLING
         return HVACAction.HEATING
+
+
+class KaitekiAiryZone(AiryZoneEntity, ClimateEntity):
+    """A zone shares the unit's operating mode but has its own setpoint."""
+
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_min_temp = airy.MIN_TEMP
+    _attr_max_temp = airy.MAX_TEMP
+    _attr_target_temperature_step = 1
+    _attr_precision = 1
+
+    def __init__(
+        self,
+        coordinator: EchonetLiteCoordinator,
+        node: NodeState,
+        index: int,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, node, index, label)
+        self._subscribed_epcs = airy.ZONE_EPCS | {
+            EPC_OPERATION_STATUS,
+            EPC_OPERATION_MODE,
+        }
+        self._attr_supported_features = (
+            ClimateEntityFeature.TARGET_TEMPERATURE
+            if airy.ZONE_CONFIG in node.set_epcs
+            else ClimateEntityFeature(0)
+        )
+
+    @property
+    def native_target_temperature(self) -> float | None:
+        return airy.target(
+            self._node.properties.get(airy.ZONE_CONFIG, b""), self._index
+        )
+
+    @property
+    def native_current_temperature(self) -> float | None:
+        return airy.measured(
+            self._node.properties.get(airy.TEMPERATURES, b""), self._index
+        )
+
+    @property
+    def hvac_mode(self) -> HVACMode | None:
+        description = _DESCRIPTIONS[self._node.eoj.class_code]
+        enabled = description.op_status.get(self._node)
+        config = self._node.properties.get(airy.ZONE_CONFIG, b"")
+        if enabled is False:
+            return HVACMode.OFF
+        if enabled is None or not airy.valid_config(config, self._index + 1):
+            return None
+        if config[self._index * airy.SLOT_SIZE] == 0x30:
+            return HVACMode.OFF
+        key = description.op_mode_prop.get(self._node)
+        return _PYHEMS_TO_HA_MODE.get(key) if key is not None else None
+
+    @property
+    def hvac_modes(self) -> list[HVACMode]:
+        mode = self.hvac_mode
+        return [mode] if mode is not None else []
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode != self.hvac_mode:
+            raise ServiceValidationError("Change the shared mode on the main unit")
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        """Serialize read-modify-write operations across zones on this unit."""
+        temperature = kwargs.get(ATTR_TEMPERATURE)
+        if temperature is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="target_temperature_required"
+            )
+        await self._edit_config(
+            lambda data: airy.with_target(
+                data, self._node.product_code or "", self._index, float(temperature)
+            )
+        )

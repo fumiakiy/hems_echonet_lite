@@ -8,6 +8,7 @@ of each platform, the EPCs monitored per device, and the strings generator.
 from dataclasses import dataclass
 from typing import Final
 
+from homeassistant.const import Platform
 from pyhems import (
     REGISTRY,
     DefinitionsRegistry,
@@ -18,8 +19,7 @@ from pyhems import (
     get_collection_binding,
 )
 
-from homeassistant.const import Platform
-
+from . import kaiteki_airy
 from .const import (
     COLLECTION_SENSOR_PROJECTIONS,
     DEDICATED_PLATFORM_EPCS,
@@ -256,6 +256,9 @@ def _build_vendor_epcs() -> dict[tuple[int, int], frozenset[int]]:
             result.setdefault((class_code, manufacturer_code), set()).update(
                 _entry_epcs(entry) - CLASS_EPCS[class_code]
             )
+    result.setdefault(
+        (DeviceClass.HOME_AIR_CONDITIONER, kaiteki_airy.MANUFACTURER), set()
+    ).update(kaiteki_airy.ZONE_EPCS | {kaiteki_airy.INDICATORS})
     return {key: frozenset(epcs) for key, epcs in result.items() if epcs}
 
 

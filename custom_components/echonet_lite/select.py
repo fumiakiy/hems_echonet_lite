@@ -4,6 +4,12 @@ import asyncio
 from dataclasses import dataclass
 from typing import override
 
+from homeassistant.components.select import SelectEntity, SelectEntityDescription
+from homeassistant.const import EntityCategory, Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from pyhems import (
     INSTALLATION_LOCATIONS,
     EntityDefinition,
@@ -13,13 +19,8 @@ from pyhems import (
     decode_installation_location,
 )
 
-from homeassistant.components.select import SelectEntity, SelectEntityDescription
-from homeassistant.const import EntityCategory, Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-
+from . import kaiteki_airy as airy
+from .airy_entity import AiryZoneEntity
 from .const import (
     DOMAIN,
     EPC_INSTALLATION_LOCATION,
@@ -93,6 +94,12 @@ async def async_setup_entry(
         async_add_entities,
         platform_domain=Platform.SELECT.value,
         entity_factory=_build_installation_location_entities,
+    )
+    setup_echonet_lite_device_platform(
+        entry,
+        async_add_entities,
+        platform_domain=Platform.SELECT.value,
+        entity_factory=_airy_timers,
     )
 
 
@@ -289,3 +296,40 @@ class InstallationLocationNumberSelect(EchonetLiteEntity, SelectEntity):
                 InstallationLocation.from_code(llll, new_nnn)
             )
             await self._send_property(EPC_INSTALLATION_LOCATION, edt)
+
+
+def _airy_timers(coordinator: EchonetLiteCoordinator, node: NodeState) -> list[Entity]:
+    if airy.ZONE_CONFIG not in node.set_epcs:
+        return []
+    return [
+        KaitekiAiryTimerSelect(coordinator, node, index, label)
+        for index, label in enumerate(airy.zone_labels(node))
+    ]
+
+
+class KaitekiAiryTimerSelect(AiryZoneEntity, SelectEntity):
+    """Select a recommended timer without changing the zone's operating state."""
+
+    _attr_icon = "mdi:timer-cog-outline"
+
+    def __init__(
+        self,
+        coordinator: EchonetLiteCoordinator,
+        node: NodeState,
+        index: int,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, node, index, label)
+        self._attr_name += " おすすめタイマー選択"
+        self._attr_unique_id += "-timer-select"
+        self._attr_options = ["無効", "タイマー1", "タイマー2", "タイマー3"]
+
+    @property
+    def current_option(self) -> str | None:
+        number = self._timer_number
+        return self._attr_options[number] if number is not None else None
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in self._attr_options:
+            raise ServiceValidationError("おすすめタイマーの選択肢が無効です")
+        await self._set_timer(self._attr_options.index(option))

@@ -1,11 +1,9 @@
 """Base entity classes for the HEMS Echonet Lite integration."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 from typing import Self, override
-
-from pyhems import EntityDefinition, NodeState, Property
 
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -15,6 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity, EntityDescription
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from pyhems import EntityDefinition, NodeState, Property
 
 from .catalog import CATALOG
 from .const import DOMAIN, get_entity_category
@@ -412,6 +411,9 @@ def setup_common_platform[DescriptionT: EchonetLiteEntityDescription](
     platform_domain: str,
     descriptions_by_class_code: dict[int, list[DescriptionT]],
     entity_factory: Callable[[EchonetLiteCoordinator, NodeState, DescriptionT], Entity],
+    *,
+    extra_entity: Callable[[EchonetLiteCoordinator, NodeState], Entity | None]
+    | None = None,
 ) -> None:
     """Set up common entity platform setup pattern for ECHONET Lite.
 
@@ -430,6 +432,7 @@ def setup_common_platform[DescriptionT: EchonetLiteEntityDescription](
         descriptions_by_class_code: Pre-built mapping of class_code → descriptions,
             typically a module-level constant produced by build_platform_descriptions.
         entity_factory: Factory function to create entity instances
+        extra_entity: Optional device-specific entity outside the catalog.
 
     """
 
@@ -448,6 +451,11 @@ def setup_common_platform[DescriptionT: EchonetLiteEntityDescription](
                 )
                 continue
             entities.append(entity_factory(coordinator, node, description))
+        if (
+            extra_entity is not None
+            and (extra := extra_entity(coordinator, node)) is not None
+        ):
+            entities.append(extra)
         return entities
 
     setup_echonet_lite_device_platform(

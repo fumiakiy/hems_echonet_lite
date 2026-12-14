@@ -1,0 +1,10 @@
+# Merge into the existing Home Assistant service. Replace its name if needed.
+services:
+  homeassistant:
+    volumes:
+      - type: bind
+        source: ./airy/echonet_lite
+        target: /config/custom_components/echonet_lite
+        read_only: true
+        bind:
+          create_host_path: false
