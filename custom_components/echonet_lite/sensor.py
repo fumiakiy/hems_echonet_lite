@@ -4,6 +4,16 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import override
 
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import DEGREE, Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from pyhems import (
     CollectionPage,
     EntityDefinition,
@@ -17,18 +27,14 @@ from pyhems import (
     get_collection_binding,
 )
 
-from homeassistant.components.sensor import (
-    SensorDeviceClass,
-    SensorEntity,
-    SensorEntityDescription,
-    SensorStateClass,
+from . import kaiteki_airy as airy
+from .airy_entity import AiryZoneEntity
+from .const import (
+    COLLECTION_SENSOR_PROJECTIONS,
+    EPC_OPERATION_STATUS,
+    infer_device_classes,
+    infer_ha_unit,
 )
-from homeassistant.const import DEGREE, Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-
-from .const import COLLECTION_SENSOR_PROJECTIONS, infer_device_classes, infer_ha_unit
 from .coordinator import EchonetLiteCoordinator
 from .entity import (
     EchonetLiteDescribedEntity,
@@ -146,6 +152,12 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up ECHONET Lite sensors from a config entry."""
+    setup_echonet_lite_device_platform(
+        entry,
+        async_add_entities,
+        platform_domain=Platform.SENSOR.value,
+        entity_factory=_airy_zones,
+    )
     setup_common_platform(
         entry,
         async_add_entities,
@@ -332,3 +344,38 @@ def _build_collection_sensors(
                 for channel in range(1, channel_count + 1)
             )
     return entities
+
+
+def _airy_zones(coordinator: EchonetLiteCoordinator, node: NodeState) -> list[Entity]:
+    return [
+        KaitekiAiryOperation(coordinator, node, index, label)
+        for index, label in enumerate(airy.zone_labels(node))
+    ]
+
+
+class KaitekiAiryOperation(AiryZoneEntity, SensorEntity):
+    """Effective zone operation including the main unit power state."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self,
+        coordinator: EchonetLiteCoordinator,
+        node: NodeState,
+        index: int,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, node, index, label)
+        self._attr_options = list(airy.OPERATION.values())
+        self._attr_unique_id += "-operation"
+        self._attr_name += " 運転状態"
+        self._subscribed_epcs |= {EPC_OPERATION_STATUS}
+
+    @property
+    def native_value(self) -> str | None:
+        if self._node.properties.get(EPC_OPERATION_STATUS) == b"\x31":
+            return airy.OPERATION[0x30]
+        data = self._node.properties.get(airy.ZONE_CONFIG, b"")
+        if not airy.valid_config(data, self._index + 1):
+            return None
+        return airy.OPERATION[data[self._index * airy.SLOT_SIZE]]

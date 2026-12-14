@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 from typing import override
 
-from pyhems import EntityDefinition, Indication
-
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -13,9 +11,13 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from pyhems import EntityDefinition, Indication, NodeState
 
+from . import kaiteki_airy as airy
+from .coordinator import EchonetLiteCoordinator
 from .entity import (
     EchonetLiteDescribedEntity,
+    EchonetLiteEntity,
     EchonetLiteEntityDescription,
     build_platform_descriptions,
     setup_common_platform,
@@ -91,6 +93,7 @@ async def async_setup_entry(
         Platform.BINARY_SENSOR.value,
         _DESCRIPTIONS,
         EchonetLiteBinarySensor,
+        extra_entity=_cleaning_entity,
     )
 
 
@@ -105,3 +108,27 @@ class EchonetLiteBinarySensor(
     def is_on(self) -> bool | None:
         """Return the state of the binary sensor."""
         return self.description.prop.get(self._node)
+
+
+def _cleaning_entity(
+    coordinator: EchonetLiteCoordinator, node: NodeState
+) -> KaitekiAiryCleaning | None:
+    if airy.supports_cleaning(node):
+        return KaitekiAiryCleaning(coordinator, node)
+    return None
+
+
+class KaitekiAiryCleaning(EchonetLiteEntity, BinarySensorEntity):
+    """Unit-wide cleaning reminder."""
+
+    _attr_name = "お掃除インジケータ"
+    _attr_icon = "mdi:air-filter"
+
+    def __init__(self, coordinator: EchonetLiteCoordinator, node: NodeState) -> None:
+        super().__init__(coordinator, node)
+        self._attr_unique_id = f"{node.device_key}-kaiteki-airy-cleaning"
+        self._subscribed_epcs = frozenset({airy.INDICATORS})
+
+    @property
+    def is_on(self) -> bool | None:
+        return airy.cleaning_required(self._node.properties.get(airy.INDICATORS, b""))

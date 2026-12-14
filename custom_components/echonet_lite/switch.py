@@ -3,18 +3,23 @@
 from dataclasses import dataclass
 from typing import Any, override
 
-from pyhems import EntityDefinition
-
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from pyhems import EntityDefinition, NodeState
 
+from . import kaiteki_airy as airy
+from .airy_entity import AiryZoneEntity
+from .airy_monitor import KaitekiAiryMonitor
+from .coordinator import EchonetLiteCoordinator
 from .entity import (
     EchonetLiteDescribedEntity,
     EchonetLiteEntityDescription,
     build_platform_descriptions,
     setup_common_platform,
+    setup_echonet_lite_device_platform,
 )
 from .prop import BinaryProp
 from .runtime import EchonetLiteConfigEntry
@@ -56,13 +61,28 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up ECHONET Lite switches from a config entry."""
+    setup_echonet_lite_device_platform(
+        entry,
+        async_add_entities,
+        platform_domain=Platform.SWITCH.value,
+        entity_factory=_airy_zones,
+    )
     setup_common_platform(
         entry,
         async_add_entities,
         Platform.SWITCH.value,
         _DESCRIPTIONS,
         EchonetLiteSwitch,
+        extra_entity=_airy_monitor,
     )
+
+
+def _airy_monitor(
+    coordinator: EchonetLiteCoordinator, node: NodeState
+) -> KaitekiAiryMonitor | None:
+    if airy.zone_labels(node):
+        return KaitekiAiryMonitor(coordinator, node)
+    return None
 
 
 class EchonetLiteSwitch(
@@ -85,3 +105,40 @@ class EchonetLiteSwitch(
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Send the Off command via the pyhems runtime client."""
         await self._send_prop(self.description.prop, False)
+
+
+def _airy_zones(coordinator: EchonetLiteCoordinator, node: NodeState) -> list[Entity]:
+    if airy.ZONE_CONFIG not in node.set_epcs:
+        return []
+    return [
+        KaitekiAiryTimer(coordinator, node, index, label)
+        for index, label in enumerate(airy.zone_labels(node))
+    ]
+
+
+class KaitekiAiryTimer(AiryZoneEntity, SwitchEntity):
+    """Enable or disable the recommended timer without editing its schedule."""
+
+    _attr_icon = "mdi:timer-outline"
+
+    def __init__(
+        self,
+        coordinator: EchonetLiteCoordinator,
+        node: NodeState,
+        index: int,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, node, index, label)
+        self._attr_unique_id += "-timer"
+        self._attr_name += " おすすめタイマー"
+
+    @property
+    def is_on(self) -> bool | None:
+        number = self._timer_number
+        return None if number is None else number != 0
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set_timer(None)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set_timer(0)

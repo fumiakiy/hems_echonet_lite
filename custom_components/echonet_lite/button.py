@@ -1,17 +1,21 @@
 """Button platform for the HEMS Echonet Lite integration."""
 
+import asyncio
 from dataclasses import dataclass
 from typing import override
-
-from pyhems import EntityDefinition
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from pyhems import EntityDefinition, NodeState
 
+from . import kaiteki_airy as airy
+from .coordinator import EchonetLiteCoordinator
 from .entity import (
     EchonetLiteDescribedEntity,
+    EchonetLiteEntity,
     EchonetLiteEntityDescription,
     build_platform_descriptions,
     setup_common_platform,
@@ -74,6 +78,7 @@ async def async_setup_entry(
         Platform.BUTTON.value,
         _DESCRIPTIONS,
         EchonetLiteButton,
+        extra_entity=_cleaning_entity,
     )
 
 
@@ -91,3 +96,51 @@ class EchonetLiteButton(
     async def async_press(self) -> None:
         """Send the button press command via the pyhems runtime client."""
         await self._send_prop(self.description.prop, self.description.press_value)
+
+
+def _cleaning_entity(
+    coordinator: EchonetLiteCoordinator, node: NodeState
+) -> KaitekiAiryReset | None:
+    if airy.supports_cleaning(node) and airy.INDICATORS in node.set_epcs:
+        return KaitekiAiryReset(coordinator, node)
+    return None
+
+
+class KaitekiAiryReset(EchonetLiteEntity, ButtonEntity):
+    """Clear only the cleaning reminder after maintenance."""
+
+    _attr_name = "お掃除インジケータをリセット"
+    _attr_icon = "mdi:notification-clear-all"
+
+    def __init__(self, coordinator: EchonetLiteCoordinator, node: NodeState) -> None:
+        super().__init__(coordinator, node)
+        self._attr_unique_id = f"{node.device_key}-kaiteki-airy-cleaning-reset"
+        self._subscribed_epcs = frozenset({airy.INDICATORS})
+        self._lock = asyncio.Lock()
+
+    async def _read_indicators(self) -> bytes:
+        node = self._node
+        client = self.coordinator.config_entry.runtime_data.client
+        try:
+            props = await client.get(
+                node.node_id, node.eoj, [airy.INDICATORS], request_timeout=5
+            )
+        except TimeoutError as err:
+            raise HomeAssistantError(
+                "お掃除インジケータの読み取りがタイムアウトしました"
+            ) from err
+        data = next((p.edt for p in props if p.epc == airy.INDICATORS), b"")
+        if airy.cleaning_required(data) is None:
+            raise HomeAssistantError("お掃除インジケータの値を確認できませんでした")
+        return data
+
+    async def async_press(self) -> None:
+        async with self._lock:
+            data = await self._read_indicators()
+            if not airy.cleaning_required(data):
+                return
+            await self._send_property(airy.INDICATORS, data[:2] + b"\x30" + data[3:])
+            if airy.cleaning_required(await self._read_indicators()):
+                await asyncio.sleep(1)
+                if airy.cleaning_required(await self._read_indicators()):
+                    raise HomeAssistantError("リセット後もお掃除インジケータがONです")
