@@ -258,7 +258,9 @@ def _build_vendor_epcs() -> dict[tuple[int, int], frozenset[int]]:
             )
     result.setdefault(
         (DeviceClass.HOME_AIR_CONDITIONER, kaiteki_airy.MANUFACTURER), set()
-    ).update(kaiteki_airy.ZONE_EPCS | {kaiteki_airy.INDICATORS})
+    ).update(
+        kaiteki_airy.ZONE_EPCS | kaiteki_airy.SCHEDULE_EPCS | {kaiteki_airy.INDICATORS}
+    )
     return {key: frozenset(epcs) for key, epcs in result.items() if epcs}
 
 

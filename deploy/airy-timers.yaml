@@ -1,0 +1,28 @@
+type: markdown
+title: おすすめタイマー
+content: |
+  {% set unit = 'sensor.airy_schedule' %}
+  {% if not has_value(unit) %}
+  時刻表を取得できません。センサーのエンティティ ID を確認してください。
+  {% else %}
+  **通常運転の時間帯**　それ以外はキープ運転
+  {% for key in ['f4', 'f5'] %}
+  {% set groups = state_attr(unit, key) %}
+  {% if groups %}
+  {% for timers in groups %}
+  {% if loop.first or timers != ['終日キープ'] * 3 %}
+  {% if not loop.first %}<details><summary>{{ key | upper }} · グループ {{ loop.index }}</summary>
+  {% else %}### {{ key | upper }} · グループ 1
+  {% endif %}
+  | タイマー | 通常運転 |
+  | :--- | :--- |
+  {% for hours in timers -%}
+  | {{ loop.index }} | {{ hours }} |
+  {% endfor %}
+  {% if not loop.first %}</details>{% endif %}
+  {% endif %}
+  {% endfor %}
+  {% endif %}
+  {% endfor %}
+  ※ 推定時刻表です。系統・冷暖房との対応は未確認です。
+  {% endif %}

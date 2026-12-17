@@ -25,6 +25,8 @@ def _label(model: str, epc: int, index: int, value: int) -> str:
     if epc == airy.INDICATORS and index == 2:
         return "お掃除"
     if epc == airy.TEMPERATURES:
+        if index == 4:
+            return "推定湿度"
         if index == 5:
             return "外気温"
         if index >= 3:
