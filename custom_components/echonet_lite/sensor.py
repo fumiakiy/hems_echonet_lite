@@ -10,7 +10,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import DEGREE, Platform
+from homeassistant.const import DEGREE, PERCENTAGE, EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -156,7 +156,7 @@ async def async_setup_entry(
         entry,
         async_add_entities,
         platform_domain=Platform.SENSOR.value,
-        entity_factory=_airy_zones,
+        entity_factory=_airy_sensors,
     )
     setup_common_platform(
         entry,
@@ -379,3 +379,91 @@ class KaitekiAiryOperation(AiryZoneEntity, SensorEntity):
         if not airy.valid_config(data, self._index + 1):
             return None
         return airy.OPERATION[data[self._index * airy.SLOT_SIZE]]
+
+
+def _airy_sensors(coordinator: EchonetLiteCoordinator, node: NodeState) -> list[Entity]:
+    entities = _airy_zones(coordinator, node)
+    if entities:
+        if airy.TEMPERATURES in node.get_epcs:
+            entities.append(KaitekiAiryHumidity(coordinator, node))
+        if airy.SCHEDULE_EPCS & node.get_epcs:
+            entities.extend(
+                KaitekiAiryZoneSchedule(coordinator, node, index, label)
+                for index, label in enumerate(airy.zone_labels(node))
+                if airy.ZONE_SCHEDULES[label][0] in node.get_epcs
+            )
+            entities.append(KaitekiAirySchedule(coordinator, node))
+    return entities
+
+
+class KaitekiAiryHumidity(EchonetLiteEntity, SensorEntity):
+    """Experimental unit-wide relative humidity."""
+
+    _attr_name = "推定湿度"
+    _attr_device_class = SensorDeviceClass.HUMIDITY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: EchonetLiteCoordinator, node: NodeState) -> None:
+        super().__init__(coordinator, node)
+        self._attr_unique_id = f"{node.device_key}-kaiteki-airy-estimated-humidity"
+        self._subscribed_epcs = frozenset({airy.TEMPERATURES})
+
+    @property
+    def native_value(self) -> int | None:
+        return airy.estimated_humidity(
+            self._node.properties.get(airy.TEMPERATURES, b"")
+        )
+
+
+class KaitekiAirySchedule(EchonetLiteEntity, SensorEntity):
+    """Read-only timer groups, independent of the selected timer."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "おすすめタイマー時刻表"
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, coordinator: EchonetLiteCoordinator, node: NodeState) -> None:
+        super().__init__(coordinator, node)
+        self._attr_unique_id = f"{node.device_key}-kaiteki-airy-schedule"
+        self._subscribed_epcs = airy.SCHEDULE_EPCS & node.get_epcs
+
+    @property
+    def extra_state_attributes(self) -> dict[str, list[list[str]]]:
+        return {
+            f"{epc:02x}": groups
+            for epc in sorted(self._subscribed_epcs)
+            if (groups := airy.schedules(self._node.properties.get(epc, b"")))
+        }
+
+    @property
+    def native_value(self) -> str | None:
+        return " / ".join(self.extra_state_attributes).upper() or None
+
+
+class KaitekiAiryZoneSchedule(AiryZoneEntity, SensorEntity):
+    """Normal hours for the zone's selected timer."""
+
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(
+        self,
+        coordinator: EchonetLiteCoordinator,
+        node: NodeState,
+        index: int,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, node, index, label)
+        self._attr_unique_id += "-schedule"
+        self._attr_name += " おすすめタイマー時刻表"
+        self._epc, self._group = airy.ZONE_SCHEDULES[label]
+        self._subscribed_epcs |= {self._epc}
+        self._attr_extra_state_attributes = {
+            "推定グループ": f"{self._epc:02X}-{self._group}"
+        }
+
+    @property
+    def native_value(self) -> str | None:
+        return airy.selected_hours(
+            self._node.properties.get(self._epc, b""), self._group, self._timer_number
+        )

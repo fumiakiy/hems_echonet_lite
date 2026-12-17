@@ -21,13 +21,16 @@ ROOM = bytes.fromhex(
 )
 
 
-def device(model, config, temperatures, manufacturer=0x88, writable=True):
+def device(
+    model, config, temperatures, manufacturer=0x88, writable=True, schedules=False
+):
     node = NodeState(
         eoj=EOJ(0x013001),
         properties={0xF1: config, 0xFA: bytes.fromhex(temperatures)},
         node_id="test",
         manufacturer_code=manufacturer,
-        get_epcs=frozenset({0xF0, 0xF1, 0xFA}),
+        get_epcs=frozenset({0xF0, 0xF1, 0xFA})
+        | (airy.SCHEDULE_EPCS if schedules else frozenset()),
         set_epcs=frozenset({0xF0, 0xF1}) if writable else frozenset(),
         inf_epcs=frozenset({0xF1}),
         poll_epcs=frozenset({0xFA}),
@@ -318,3 +321,67 @@ async def test_monitor_lifecycle():
     assert not monitor.is_on
     assert task.cancelled()
     entry.async_create_background_task.assert_called_once()
+
+
+def test_airy_read_only_sensors():
+    assert airy.SCHEDULE_EPCS <= monitored_epcs_for(0x0130, 0x88)
+    coordinator, node = device(
+        "YC-4049SX", ROOM, "17 15 1a ff 2d 07 08", writable=False, schedules=True
+    )
+    *zones, humidity, a, b, c, schedule = sensor._airy_sensors(coordinator, node)
+    assert len(zones) == 3
+    assert all(zone.native_value == "無効" for zone in (a, b, c))
+    assert humidity.native_value == 45
+    assert humidity.native_unit_of_measurement == "%"
+    assert schedule.native_value is None
+    node.properties[0xF4] = bytes.fromhex("00 c0 0f c0 ff 3f") + bytes(66)
+    node.properties[0xF5] = bytes(71)
+    assert schedule.native_value == "F4"
+    assert schedule.extra_state_attributes["f4"][0][0] == "07:00-10:00、15:00-23:00"
+    node.properties[0xF5] = bytes(66) + bytes.fromhex("01 00 00 00 00 80")
+    assert schedule.native_value == "F4 / F5"
+    assert schedule.extra_state_attributes["f5"][3][2] == "00:00-00:30、23:30-24:00"
+    assert sensor._airy_sensors(*device("other", ROOM, "", schedules=True)) == []
+
+
+def test_timer_morning_edits():
+    for value, start in [(0xFC, "05:00"), (0xF0, "06:00"), (0xC0, "07:00")]:
+        groups = airy.schedules(bytes([0, value, 15]) + bytes(69))
+        assert groups[0] == [f"{start}-10:00", "終日キープ", "終日キープ"]
+    assert airy.schedules(bytes([255]) * 72)[0][0] == "00:00-24:00"
+    assert airy.schedules(bytes(73)) == []
+
+
+def test_estimated_humidity():
+    assert airy.estimated_humidity(bytes(6)) is None
+    for value in [0, 44, 100, 101, 255]:
+        data = bytes(4) + bytes([value, 7, 8])
+        assert airy.estimated_humidity(data) == (value if value <= 100 else None)
+
+
+def test_zone_timer_text():
+    frame = bytearray(ROOM)
+    frame[6:21:7] = bytes.fromhex("31 32 33")
+    coordinator, node = device("YC-4049SX", bytes(frame), "", schedules=True)
+    *_, a, b, c, summary = sensor._airy_sensors(coordinator, node)
+    assert a.native_value is None
+    f4 = bytearray(72)
+    f4[:6] = bytes.fromhex("00 c0 0f 00 ff 3f")
+    f4[42:48] = bytes.fromhex("00 00 00 00 c0 3f")
+    node.properties[0xF4] = bytes(f4)
+    node.properties[0xF5] = bytes(12) + bytes.fromhex("00 c0 7f 00 ff ff") + bytes(54)
+    assert [s.native_value for s in (a, b, c)] == [
+        "700-1000, 1600-2300",
+        "1900-2300",
+        "700-1130, 1600-2400",
+    ]
+    assert len({s.unique_id for s in (a, b, c, summary)}) == 4
+    node.properties[0xF1] = airy.with_timer(bytes(frame), "YC-4049SX", 0, 2)
+    assert a.native_value == "終日キープ"
+    node.properties[0xF1] = ROOM
+    assert a.native_value == "無効"
+    node.properties[0xF1] = b""
+    assert a.native_value is None
+    assert airy.selected_hours(bytes(71), 1, 1) is None
+    assert airy.selected_hours(bytes([255]) * 72, 1, 1) == "000-2400"
+    assert len(airy.selected_hours(bytes([0x55]) * 72, 1, 1)) <= 255

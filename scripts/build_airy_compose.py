@@ -26,7 +26,12 @@ def main() -> None:
     manifest["version"] = version
     prefix = "airy/echonet_lite/"
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-        for name in ("compose.airy.yaml", "README.ja.md"):
+        for name in (
+            "compose.airy.yaml",
+            "README.ja.md",
+            "airy-timers.yaml",
+            "airy-zones.yaml",
+        ):
             archive.write(ROOT / "deploy" / name, name)
         archive.write(ROOT / "LICENSE", prefix + "LICENSE")
         archive.writestr(

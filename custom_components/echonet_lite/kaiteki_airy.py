@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 MANUFACTURER = 0x000088
 INDICATORS = 0xF0
 ZONE_CONFIG = 0xF1
+SCHEDULE_EPCS = frozenset({0xF4, 0xF5})
 TEMPERATURES = 0xFA
 ZONE_EPCS = frozenset({ZONE_CONFIG, TEMPERATURES})
 
@@ -107,3 +108,68 @@ def with_timer(data: bytes, model: str, index: int, number: int) -> bytes:
             raise ValueError("Invalid Kaiteki Airy timer")
         result[slot * SLOT_SIZE + 6] = 0x30 + number
     return bytes(result)
+
+
+def estimated_humidity(data: bytes) -> int | None:
+    """Tentative interpretation of FA[4], observed at 44 and 45."""
+    return data[4] if len(data) == 7 and data[4] <= 100 else None
+
+
+def _clock(slot: int, compact: bool) -> str:
+    if compact:
+        return str(slot // 2 * 100 + slot % 2 * 30).zfill(3)
+    return f"{slot // 2:02d}:{slot % 2 * 30:02d}"
+
+
+def normal_hours(day: bytes, *, compact: bool = False) -> str:
+    """F4[1] FC -> C0 cleared 05:00 through 06:30, LSB first."""
+    mask = int.from_bytes(day, "little")
+    periods = []
+    start = None
+    # Bit 48 is always zero and closes a run ending at midnight.
+    for slot in range(49):
+        if mask & (1 << slot):
+            if start is None:
+                start = slot
+        elif start is not None:
+            periods.append(f"{_clock(start, compact)}-{_clock(slot, compact)}")
+            start = None
+    if not periods:
+        return "終日キープ"
+    if not compact:
+        return "、".join(periods)
+    # Up to 24 alternating runs must fit Home Assistant's 255-character state.
+    text = ", ".join(periods)
+    return text if len(text) <= 255 else ",".join(periods)
+
+
+def schedules(data: bytes) -> list[list[str]]:
+    """Four groups of three daily timers. Group assignments are provisional."""
+    if len(data) != 72:
+        return []
+    return [
+        [normal_hours(day) for day in timer_days(data, group)] for group in range(1, 5)
+    ]
+
+
+# Provisional installation mapping, matching deploy/airy-zones.yaml.
+# Values are (property, one-based group).
+ZONE_SCHEDULES = {"A": (0xF4, 1), "B": (0xF4, 3), "C": (0xF5, 1)}
+
+
+def timer_days(data: bytes, group: int) -> tuple[bytes, ...]:
+    """Extract three 48-bit days from a complete property."""
+    if len(data) != 72 or not 1 <= group <= 4:
+        return ()
+    start = (group - 1) * 18
+    return tuple(data[i : i + 6] for i in range(start, start + 18, 6))
+
+
+def selected_hours(data: bytes, group: int, selected: int | None) -> str | None:
+    """Format only the active timer, preserving disabled and unknown states."""
+    if selected == 0:
+        return "無効"
+    days = timer_days(data, group)
+    if selected is None or not 1 <= selected <= len(days):
+        return None
+    return normal_hours(days[selected - 1], compact=True)
